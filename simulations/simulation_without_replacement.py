@@ -1,82 +1,123 @@
+import argparse
+import json
 from itertools import combinations
-from multiprocessing import Pool, cpu_count
-from tqdm import tqdm
 
-from core.macau_game import MacauGame
-from logger.game_logger import GameLogger
-from database.database import MacauDatabase
-from core.player import (
-    CautiousPlayer, AggressivePlayer, RandomPlayer,
-    ThresholdPlayer, DualThresholdPlayer, BalancingPlayer,
-    ChangeSuitPlayer,
+from simulations.config import (
+    RULES_VERSION,
+    STRATEGY_REGISTRY,
+    PlayerSpec,
+    SimulationConfig,
+    build_configs,
+    canonical_json,
 )
-
-# Configuration
-STRATEGY_REGISTRY: dict[str, type] = {
-    "Cautious":      CautiousPlayer,
-    "Aggressive":    AggressivePlayer,
-    "Random":        RandomPlayer,
-    "Threshold":     ThresholdPlayer,
-    "DualThreshold": DualThresholdPlayer,
-    "Balancing":     BalancingPlayer,
-    "ChangeSuit":    ChangeSuitPlayer,
-}
-
-PLAYER_COUNTS          = [3, 4, 5]
-SIMULATIONS_PER_CONFIG = 1000
-DB_PATH                = "./data/test.db"
-N_CARDS                = 5
+from simulations.export import export_run
+from simulations.runner import run_simulation
 
 
-
-def run_config(args: tuple) -> None:
-    config, n_sims, db_path, n_cards = args
-
-    # Każdy proces tworzy WŁASNE połączenie – zero konfliktów
-    db = MacauDatabase(db_path)
-
-    players = [cls(name) for name, cls in config]
-
-    for _ in range(n_sims):
-        game   = MacauGame(players=players, number_of_cards_per_player=n_cards)
-        logger = GameLogger(db_instance=db)
-        game.play(logger)
-        # rotacja: każdy gracz zaczyna tyle samo razy
-        players = players[-1:] + players[:-1]
-
-    db.close()
+PLAYER_COUNTS = [3, 4, 5]
+SIMULATIONS_PER_CONFIG = 100
+DB_PATH = "./data/simulations.db"
+N_CARDS = 5
+DEFAULT_STRATEGIES = [
+    "Cautious",
+    "Aggressive",
+    "Random",
+    "Threshold",
+    "DualThreshold",
+    "Balancing",
+    "ChangeSuit",
+]
 
 
 def generate_configs(registry, player_counts):
     items = list(registry.items())
     configs = []
-    for n in player_counts:
-        if n > len(items):
+    for count in player_counts:
+        if count > len(items):
             continue
-        for combo in combinations(items, n):
+        for combo in combinations(items, count):
             configs.append(list(combo))
     return configs
 
 
+def run_config(args: tuple) -> dict:
+    config, n_sims, db_path, n_cards = args
+    specs = []
+    for name, player_class in config:
+        strategy = name if name in STRATEGY_REGISTRY else player_class.__name__.removesuffix("Player")
+        specs.append(PlayerSpec(strategy=strategy))
+    simulation_config = SimulationConfig(players=tuple(specs), cards=n_cards)
+    return run_simulation(
+        [simulation_config],
+        games_per_config=n_sims,
+        base_seed=0,
+        db_path=db_path,
+        workers=1,
+    )
+
+
+def _comma_separated(value: str) -> list[str]:
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run reproducible Macau strategy simulations")
+    parser.add_argument("--seed", type=int, default=0, help="Base seed for derived per-game seeds")
+    parser.add_argument("--games", type=int, default=SIMULATIONS_PER_CONFIG, help="Games per configuration")
+    parser.add_argument("--players", default="3", help="Comma-separated player counts")
+    parser.add_argument("--strategies", default=",".join(DEFAULT_STRATEGIES), help="Comma-separated names or 'all'")
+    parser.add_argument("--cards", type=int, default=N_CARDS, help="Initial cards per player")
+    parser.add_argument("--workers", type=int, default=1, help="Number of worker processes")
+    parser.add_argument("--db-path", default=DB_PATH, help="SQLite output path")
+    parser.add_argument("--json-out", default="./data/simulations.json", help="JSON export path")
+    parser.add_argument("--csv-out", default="./data/simulations.csv", help="CSV export path")
+    parser.add_argument("--params", default="{}", help="JSON object mapping strategy names to constructor params")
+    parser.add_argument("--rules-version", default=RULES_VERSION)
+    parser.add_argument("--permutations", action="store_true", help="Include every seat ordering")
+    parser.add_argument("--allow-replacement", action="store_true", help="Allow repeated strategies at the table")
+    parser.add_argument("--include-traces", action="store_true", help="Include full trace events in JSON and SQLite")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    strategy_names = list(STRATEGY_REGISTRY) if args.strategies == "all" else _comma_separated(args.strategies)
+    player_counts = [int(value) for value in _comma_separated(args.players)]
+    try:
+        params = json.loads(args.params)
+    except json.JSONDecodeError as error:
+        parser.error(f"--params must be valid JSON: {error}")
+    if not isinstance(params, dict):
+        parser.error("--params must be a JSON object")
+
+    configs = build_configs(
+        player_counts=player_counts,
+        strategies=strategy_names,
+        cards=args.cards,
+        params_by_strategy=params,
+        rules_version=args.rules_version,
+        permutations_enabled=args.permutations,
+        allow_replacement=args.allow_replacement,
+    )
+    if not configs:
+        parser.error("The selected strategies and player counts produced no configurations")
+    run = run_simulation(
+        configs,
+        games_per_config=args.games,
+        base_seed=args.seed,
+        db_path=args.db_path,
+        workers=args.workers,
+        include_traces=args.include_traces,
+    )
+    export_run(run, args.json_out, args.csv_out)
+    print(f"Experiment: {run['experiment_id']}")
+    print(f"Games: {len(run['games'])}")
+    print(f"JSON: {args.json_out}")
+    print(f"CSV: {args.csv_out}")
+    print(canonical_json(run["summary"]))
+    return 0
+
+
 if __name__ == "__main__":
-    db = MacauDatabase(DB_PATH)
-    db.seed_cards()
-    db.close()
-
-    # configs = generate_configs(STRATEGY_REGISTRY, PLAYER_COUNTS)
-    # total_games = len(configs) * SIMULATIONS_PER_CONFIG
-    # print(f"Confiurations:       {len(configs)}")
-    # print(f"Total number of games: {total_games:,}")
-
-    # worker_args = [
-    #     (cfg, SIMULATIONS_PER_CONFIG, DB_PATH, N_CARDS)
-    #     for cfg in configs
-    # ]
-
-    # with Pool(processes=cpu_count()) as pool:
-    #     for _ in tqdm(
-    #         pool.imap_unordered(run_config, worker_args),
-    #         total=len(worker_args),
-    #         desc="Configurations",
-    #     ):
-    #         pass
+    raise SystemExit(main())
