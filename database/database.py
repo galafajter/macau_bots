@@ -1,8 +1,6 @@
 import sqlite3
-import json
-from datetime import datetime
 from core.card import Suit, Value
-from database.db_models import Game, Card, Player, Strategy, Move, GameCard
+from database.db_models import Game, Player, Strategy, Move, GameCard
 import threading
 
 class MacauDatabase:
@@ -148,7 +146,7 @@ class MacauDatabase:
         return game
 
 
-    def update_game_winner_and_total_moves(self, game_id: int, winner_player_id: int, total_moves: int):
+    def update_game_winner_and_total_moves(self, game_id: int, winner_player_id: int | None, total_moves: int):
         conn = self._get_conn()
         conn.execute(
             "UPDATE games SET winner = ?, total_moves = ? WHERE id = ?",
