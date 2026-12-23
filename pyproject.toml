@@ -8,11 +8,6 @@ extend-exclude = ["eda", "data"]
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F"]
 
-[tool.ruff.lint.per-file-ignores]
-# Importy celowo zatrzymane: blok main jest wyłączony do czasu scalenia WIP
-# (wip/threshold-refactor) -- Pool/cpu_count/tqdm wracają do użycia.
-"simulations/simulation_without_replacement.py" = ["F401"]
-
 [tool.ruff.lint.isort]
 known-first-party = ["core", "logger", "database", "simulations", "tests"]
 

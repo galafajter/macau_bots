@@ -1,7 +1,8 @@
 # macau_bots
 
-Silnik gry karcianej **Makao** (Macau) w Pythonie z botami, symulacjami Monte-Carlo
-i pełną historią partii w SQLite (pod analizy EDA / przyszłe UCzenie ze wzmocnieniem).
+Silnik gry karcianej **Makao** w Pythonie z botami, odtwarzalnymi symulacjami
+i historią partii w SQLite. Projekt jest przygotowany do analiz EDA i do późniejszego
+dodania uczenia ze wzmocnieniem; trenowanie RL nie jest częścią obecnego runnera.
 
 ## Zaimplementowane zasady
 
@@ -12,72 +13,153 @@ Jedno źródło prawdy o kartach: [`core/rules.py`](core/rules.py).
 | 2, 3 | **Wojna** — kara dobierania (kumuluje się), obrona kartą wojenną lub Damą |
 | 4 | **Blokada** — następny gracz pauzuje 1 turę na każdą 4 w łańcuchu (obrona: 4, Dama); *bez dobierania* |
 | Walet | **Żądanie wartości** (karty pasywnej) — obowiązuje okrążenie |
-| Dama | Karta „na wszystko"; niweluje aktywny efekt |
+| Dama | Karta „na wszystko”; niweluje aktywny efekt |
 | Król ♥ / ♠ | **Wojna +5**; Król ♦/♣ jest pasywny; ♠ odwraca kierunek gry |
 | As | **Żądanie koloru** — obowiązuje okrążenie |
 
 **Szczęśliwa karta**: gdy aktywny jest efekt (wojna / żądanie) i gracz nie ma
 odpowiedzi w ręce, dobiera **jedną kartę próbną** — jeśli jest legalną odpowiedzią,
-*może* ją położyć (kara + wartość karty przechodzi na następnego gracza).
-Szczegóły: `GameMaster._offer_lucky_card`.
+*może* ją położyć. Szczegóły: `GameMaster._offer_lucky_card`.
 
 **Pat**: gdy talia jest wyczerpana i nikt nie może nic zrobić, partia kończy się
-`"stalemate"` (z pełnym zapisem w bazie). Partia nigdy nie wisi w nieskończoność.
+`"stalemate"`. Limit ruchów zabezpiecza również przed oscylacją stanu.
+
+## Strategie
+
+| Strategia | Zachowanie |
+|---|---|
+| `Random` | Losowa legalna karta. |
+| `Aggressive` | Preferuje karty funkcyjne. |
+| `Cautious` | Preferuje karty pasywne. |
+| `Threshold` | Agresja przy małej ręce, ostrożność powyżej progu. |
+| `DualThreshold` | Agresja przy dolnym i górnym progu, ostrożność między nimi. |
+| `Balancing` | Wybiera legalną kartę z najliczniej reprezentowanego koloru **całej ręki**. |
+| `ChangeSuit` | Przy jednoznacznie dominującym kolorze chętniej gra Asa i żąda tego koloru. |
+| `Bayesian` | Beta–Bernoulli posterior na podstawie budżetowanych rolloutów; opcjonalny Thompson sampling. |
+| `Genetic` | Populacja wag heurystyki z elitą, selekcją turniejową, krzyżowaniem i mutacją. |
+| `MCTS` | Budżetowany UCT na klonach stanu z determinizacją i losowymi rolloutami. |
+
+Proste strategie zostały poprawione tak, aby zawsze usuwały wybraną kartę z rzeczywistej
+ręki. `Threshold` i `DualThreshold` nie delegują już ruchu do obiektów z pustą ręką.
+
+Zaawansowane strategie są **uproszczonymi baseline'ami**, a nie pełnymi solverami:
+
+- Bayesian nie buduje pełnego modelu przeciwnika; estymuje wartość akcji z rolloutów.
+- Genetic domyślnie optymalizuje heurystyczny fitness; rollouty można włączyć parametrem
+  `rollouts`.
+- MCTS wykonuje jedną determinizację na decyzję, ma limit głębokości i rolloutów oraz
+  wektor nagród dla graczy. To nie jest pełny POMCP ani rozwiązanie gry z ukrytą informacją.
+
+Silnik wywołuje `make_move_with_state(state)`. Bazowa implementacja deleguje do
+`make_move()`, więc starsze boty pozostają kompatybilne. Zaawansowane boty bez stanu
+używają losowego fallbacku; właściwy algorytm potrzebuje stanu partii.
 
 ## Struktura
 
-```
+```text
 core/
-├── rules.py          # klasyfikacja kart funkcyjnych/pasywnych (jedno źródło prawdy)
-├── card.py           # Card, Deck
-├── game_state.py     # stan partii (GameState)
-├── game_master.py    # silnik: tury, efekty, szczęśliwa karta, blokady
-├── macau_game.py     # MacauGame: rozdanie, pętla partii, pat-guard
-└── player.py         # interfejs Player + strategie (Random, Aggressive, Cautious, ...)
-simulations/         # masowe symulacje (multiprocessing -> SQLite)
-database/            # schemat i zapis partii (sqlite3)
-logger/              # GameLogger: ruch po ruchu do bazy
-tests/               # pytest: reguły, efekty, talia, determinizm, paty (1112 testów)
-eda/                 # notebooky analizy danych
+├── rules.py          # klasyfikacja kart funkcyjnych/pasywnych
+├── card.py           # Card, Deck z opcjonalnym RNG
+├── game_state.py     # stan partii
+├── game_master.py    # tury, efekty, szczęśliwa karta, blokady
+├── macau_game.py     # rozdanie, pętla partii, pat-guard
+├── player.py         # interfejs Player i strategie
+├── engine_utils.py   # klony, determinizacja, rollouty, hashe stanu
+├── bayesian.py       # estymator Bayesian
+├── genetic_search.py # algorytm genetyczny
+├── mcts.py           # budżetowany MCTS
+└── heuristics.py     # wspólne cechy kart
+simulations/         # konfiguracje, runner, SQLite i eksporty
+database/            # szczegółowy schemat GameLogger
+logger/              # zapis ruch po ruchu
+tests/               # testy reguł, strategii i reprodukowalności
+eda/                 # analiza eksportów i notebooki
 ```
 
-## Instalacja
+## Instalacja i testy
 
-Python 3.12+. Zależności:
-
-```
-pip install -r requirements.txt          # runtime (tqdm)
-pip install -r dev-requirements.txt     # dev: pytest, ruff, mypy
-```
-
-## Uruchomienie
+Python 3.12+:
 
 ```bash
-# symulacje (wszystkie konfiguracje par botów, wiele procesów, zapis do SQLite)
-python -m simulations.simulation_without_replacement
-
-# pojedyncze partie z przykładowymi botami (własny runner: main w core/macau_game.py)
-python -m core.macau_game
-
-# testy (~2 s)
+pip install -r requirements.txt
+pip install -r dev-requirements.txt
 pytest -q
-
-# linter / typy
 ruff check .
-mypy core logger database simulations   # obecnie informational (docelowo blocking)
+mypy core logger database simulations  # informational
 ```
 
-Bazy SQLite (np. `data/test.db`) trzymają: `games` (zwycięzca, liczba ruchów —
-`winner = NULL` oznacza pat), `moves` (ruch po ruchu, ręce, karty stosu),
-`game_cards` (pozycje każdej karty w każdym ruchu).
+## Odtwarzalne symulacje
 
-## CI
+Poniższa komenda naprawdę uruchamia partie, zapisuje metadane i tworzy oba eksporty:
 
-GitHub Actions (`.github/workflows/ci.yml`): **ruff** i **pytest** blokują PR;
-**mypy** na razie informacyjnie (kod typowany stopniowo, patrz `pyproject.toml`).
+```bash
+python -m simulations.simulation_without_replacement \
+  --games 100 --players 3,4 --cards 5 \
+  --strategies Random,Aggressive,Cautious,Threshold,Balancing \
+  --seed 42 --workers 2 \
+  --db-path data/simulations.db \
+  --json-out data/simulations.json \
+  --csv-out data/simulations.csv
+```
 
-## Konwencje
+Przykład z budżetami zaawansowanych algorytmów:
 
-- Zasady gry zmienia się **wyłącznie** w `core/rules.py` / `GameMaster` — najpierw regulamin, potem kod.
-- Nowa strategia bota = podklasa `Player` z `make_move()`; boty nie dotykają silnika.
-- Commitowanie zgodnie z konwencją repo; zmiany przez PR.
+```bash
+python -m simulations.simulation_without_replacement \
+  --games 20 --players 3 --strategies Random,Bayesian,Genetic,MCTS \
+  --params '{"Bayesian":{"rollouts":2,"rollout_moves":20},"Genetic":{"population_size":6,"generations":2},"MCTS":{"simulations":8,"max_depth":2,"rollout_moves":20}}' \
+  --workers 2
+```
+
+Domyślnie konfiguracje są kombinacjami strategii bez powtórzeń. `--permutations`
+uwzględnia kolejność miejsc, a `--allow-replacement` pozwala powtarzać strategię.
+`--strategies all` włącza również kosztowniejsze algorytmy. Parametry konstruktorów
+są zapisywane w metadanych każdej partii.
+
+Dla każdej partii runner:
+
+- tworzy nowych graczy i niezależne strumienie RNG;
+- wyprowadza seed z SHA-256 na podstawie `base_seed`, `config_id` i `game_index`;
+- ustawia `starting_player = game_index % player_count` (dla pełnego zrównoważenia
+  liczba gier powinna być wielokrotnością liczby graczy);
+- zapisuje wynik, liczbę ruchów, wersję reguł, parametry, `state_hash` i `trace_hash`;
+- sortuje wyniki przed zapisem, więc `workers=1` i `workers=2` dają te same wyniki.
+
+Ten sam seed, kod, konfiguracja i wersja reguł odtwarzają wyniki oraz hashe. Znacznik
+czasu zapisu nie jest częścią eksportu, więc ponowny eksport jest bajtowo identyczny.
+
+SQLite używa tabel `simulation_experiments` i `simulation_games`, oddzielnych od
+szczegółowych tabel `games`, `moves` i `game_cards` używanych przez `GameLogger`.
+JSON zawiera pełną konfigurację, metadane i podsumowanie. CSV ma jeden wiersz na
+gracza w partii, w tym `params_json`, `is_winner` i `is_stalemate`. Flaga
+`--include-traces` dodaje pełne zdarzenia trace; ich hash jest zawsze zapisywany.
+
+Python API:
+
+```python
+from simulations.config import build_configs
+from simulations.runner import run_simulation
+
+configs = build_configs([3], ["Random", "Aggressive", "Cautious"], cards=5)
+run = run_simulation(configs, games_per_config=10, base_seed=42, workers=2)
+print(run["experiment_id"], run["summary"])
+```
+
+## EDA
+
+Po eksporcie można uruchomić:
+
+```bash
+python eda/summarize_export.py data/simulations.json
+```
+
+Starszy `eda/game_analysis.ipynb` odwołuje się do historycznych plików JSON, których
+nie generuje obecny runner. Nowe analizy powinny używać eksportu opisanego powyżej;
+szczegóły w `eda/README.md`.
+
+## CI i konwencje
+
+GitHub Actions uruchamia Ruff i pytest jako blokujące; mypy jest informacyjny.
+Zasady gry zmienia się w `core/rules.py` / `GameMaster`. Nowa strategia dziedziczy
+po `Player`; algorytmy przeszukujące stan nie mogą mutować rzeczywistych przeciwników
+ani talii podczas ewaluacji.

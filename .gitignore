@@ -15,5 +15,10 @@ poetry.toml
 
 # Pliki bazy danych
 *.db
+
+# Wyniki lokalnych eksperymentów
+data/*
+!data/.gitkeep
+
 # Sekrety / konfiguracja lokalna
 .env
