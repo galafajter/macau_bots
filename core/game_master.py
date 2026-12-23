@@ -4,6 +4,9 @@ from core.game_state import GameState
 from typing import List, Callable, Optional
 
 
+UNSET = object()
+
+
 class GameMaster:
 
     def __init__(self):
@@ -90,7 +93,7 @@ class GameMaster:
 
 
 
-    def process_turn(self, state: GameState) -> dict:
+    def process_turn(self, state: GameState, forced_move=UNSET) -> dict:
 
         # stan pomocniczy "szczęśliwej karty" jest ważny tylko w obrębie jednej tury
         state.lucky_drawn = False
@@ -108,7 +111,18 @@ class GameMaster:
         playable_cards = self.get_playable_card(state)
         state.current_player.evaluate_hand_for_playable_cards(playable_cards)
 
-        move = state.current_player.make_move()
+        if forced_move is UNSET:
+            move = state.current_player.make_move_with_state(state)
+        elif forced_move is None:
+            move = None
+        else:
+            playable_card = next(
+                (card for card in state.current_player.playable_hand if card == forced_move),
+                None,
+            )
+            if playable_card is None:
+                raise ValueError(f"Forced move is not legal for {state.current_player.name}: {forced_move}")
+            move = state.current_player.play_card(playable_card)
 
         # "szczęśliwa karta": gracz bez odpowiedzi na aktywny efekt dobiera
         # 1 kartę próbną; jeśli jest legalną odpowiedzią, może ją zagrać
@@ -159,7 +173,7 @@ class GameMaster:
         playable_cards = self.get_playable_card(state)
         state.current_player.evaluate_hand_for_playable_cards(playable_cards)
 
-        return state.current_player.make_move()
+        return state.current_player.make_move_with_state(state)
 
     @staticmethod
     def _tick_demand(state: GameState) -> None:
@@ -207,16 +221,13 @@ class GameMaster:
 
     def _handle_move(self, state: GameState, move: Card | None) -> GameState:
 
-        if not state.effect_active and move is None:
+        if move is None:
+            if state.effect_active:
+                state.execute_effect = True
+                return state
             drawn_card = state.deck.draw_from_deck()
             if drawn_card:
                 state.current_player.draw_card(drawn_card)
-                return state
-            else:
-                return state
-
-        if state.effect_active and move is None:
-            state.execute_effect = True
             return state
 
         state = self.apply_effect(state, move)

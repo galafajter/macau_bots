@@ -55,9 +55,10 @@ class Card:
 
 
 class Deck:
-    def __init__(self):
+    def __init__(self, rng=None):
         self.drawing_cards: List[Card] = []
         self.stack_of_placed_cards: List[Card] = []
+        self.rng = rng if rng is not None else random
         self.__init_deck()
         self.shuffle()
 
@@ -83,7 +84,7 @@ class Deck:
         self.shuffle()
 
     def shuffle(self):
-        random.shuffle(self.drawing_cards)
+        self.rng.shuffle(self.drawing_cards)
 
     def put_on_stack(self, card: Card):
         self.stack_of_placed_cards.append(card)
