@@ -1,8 +1,8 @@
 # macau_bots
 
 Silnik gry karcianej **Makao** w Pythonie z botami, odtwarzalnymi symulacjami
-i historią partii w SQLite. Projekt jest przygotowany do analiz EDA i do późniejszego
-dodania uczenia ze wzmocnieniem; trenowanie RL nie jest częścią obecnego runnera.
+i historią partii w SQLite. Projekt zawiera odtwarzalne symulacje oraz tablicowy baseline
+uczenia ze wzmocnieniem (Monte Carlo control); deep RL nie jest jeszcze implementowany.
 
 ## Zaimplementowane zasady
 
@@ -38,6 +38,7 @@ odpowiedzi w ręce, dobiera **jedną kartę próbną** — jeśli jest legalną 
 | `Bayesian` | Beta–Bernoulli posterior na podstawie budżetowanych rolloutów; opcjonalny Thompson sampling. |
 | `Genetic` | Populacja wag heurystyki z elitą, selekcją turniejową, krzyżowaniem i mutacją. |
 | `MCTS` | Budżetowany UCT na klonach stanu z determinizacją i losowymi rolloutami. |
+| `RL` | Tablicowy Monte Carlo control z epsilon-greedy, maską legalnych akcji i zapisem polityki JSON. |
 
 Proste strategie zostały poprawione tak, aby zawsze usuwały wybraną kartę z rzeczywistej
 ręki. `Threshold` i `DualThreshold` nie delegują już ruchu do obiektów z pustą ręką.
@@ -49,6 +50,9 @@ Zaawansowane strategie są **uproszczonymi baseline'ami**, a nie pełnymi solver
   `rollouts`.
 - MCTS wykonuje jedną determinizację na decyzję, ma limit głębokości i rolloutów oraz
   wektor nagród dla graczy. To nie jest pełny POMCP ani rozwiązanie gry z ukrytą informacją.
+- RL używa zgrubnej obserwacji publicznej i kategorii legalnych kart. Nie buduje przekonania
+  o rękach przeciwników z historii, nie uczy żądań kolorów/wartości (są heurystyczne) i nie
+  gwarantuje lepszego wyniku niż baseline losowy.
 
 Silnik wywołuje `make_move_with_state(state)`. Bazowa implementacja deleguje do
 `make_move()`, więc starsze boty pozostają kompatybilne. Zaawansowane boty bez stanu
@@ -68,8 +72,9 @@ core/
 ├── bayesian.py       # estymator Bayesian
 ├── genetic_search.py # algorytm genetyczny
 ├── mcts.py           # budżetowany MCTS
+├── rl.py             # obserwacja RL, Q-tabela i serializacja polityki
 └── heuristics.py     # wspólne cechy kart
-simulations/         # konfiguracje, runner, SQLite i eksporty
+simulations/         # konfiguracje, runner, SQLite, eksporty i trener RL
 database/            # szczegółowy schemat GameLogger
 logger/              # zapis ruch po ruchu
 tests/               # testy reguł, strategii i reprodukowalności
@@ -86,6 +91,67 @@ pip install -r dev-requirements.txt
 pytest -q
 ruff check .
 mypy core logger database simulations  # informational
+```
+
+## RL — tablicowy baseline Monte Carlo
+
+`RLPlayer` zachowuje stary tryb `set_action(index)`. Tryb polityki włącza się przez
+`policy` albo `policy_path`, a trening przez `training=True` lub trener; `MonteCarloRLPlayer`
+jest wariantem, który zawsze używa polityki. Algorytm to **first-visit Monte Carlo control** z epsilon-greedy,
+nie sieć neuronowa:
+
+- nagroda terminalna to `+1` za wygraną, `-1` za przegraną i `0` za pat,
+- `gamma` dyskontuje nagrodę względem kolejnych decyzji RL,
+- `alpha` kontroluje aktualizację Q, a epsilon maleje liniowo między epizodami,
+- akcje są kategoriami legalnych kart; przy remisie kategorii losowanie odbywa się z seedowanego RNG,
+- gdy legalna karta istnieje, RL zawsze wybiera kartę; nie uczy dobrowolnego `pass` ani dobierania,
+- obserwacja `public-tabular-v4` zawiera bucketowane cechy własnej ręki, publiczny stos,
+  liczbę kart przeciwników, aktywne efekty i maskę dostępnych rodzin akcji, ale nie karty
+  przeciwników ani kolejność talii,
+- żądania po Asie i Walecie są heurystyczne, a nie wyuczone.
+
+Trening i ewaluacja:
+
+```bash
+python -m simulations.rl_trainer \
+  --episodes 500 --eval-games 100 \
+  --opponents Random,Cautious --cards 5 --seed 42 \
+  --epsilon-start 1.0 --epsilon-end 0.05 \
+  --policy-out data/rl_policy.json \
+  --report-out data/rl_report.json
+```
+
+Raport zawiera historię epizodów, `rules_version`, `baseline_evaluation` pustej polityki
+i końcową `evaluation`. Obie ewaluacje używają tych samych seedów, epsilon jest wtedy zerowy, a seedy
+treningu i ewaluacji mają osobne domeny. Można wznowić trening przez `--load-policy`; wtedy
+`alpha` i `gamma` pochodzą z wczytanego pliku.
+Porównanie przed/po jest opisem eksperymentu, nie dowodem poprawy; małe próbki i tablicowa
+reprezentacja mogą dawać dużą wariancję lub overfitting.
+
+Wytrenowaną politykę można też wybrać w zwykłym runnerze:
+
+```bash
+python -m simulations.simulation_without_replacement \
+  --games 20 --players 2 --cards 5 --strategies RL,Random \
+  --params '{"RL":{"policy_path":"data/rl_policy.json"}}' \
+  --seed 123 --workers 2
+```
+
+Przy tworzeniu konfiguracji `policy_path` automatycznie dodaje `policy_sha256` do parametrów
+i `config_id`. Niezgodność fingerprintu jest odrzucana. Plik musi być dostępny w każdym
+workerze. `RL` bez `policy_path` jest polityką pustą (losowe remisy Q), a nie wytrenowanym
+botem. Fingerprint jest SHA-256 kanonicznego JSON-a polityki, nie sumą surowych bajtów pliku.
+Politykę należy stosować z wersją reguł zapisaną w raporcie treningowym.
+
+Python API do samej ewaluacji:
+
+```python
+from core.rl import TabularMonteCarloPolicy
+from simulations.rl_trainer import evaluate_policy
+
+policy = TabularMonteCarloPolicy.load("data/rl_policy.json")
+result = evaluate_policy(policy, games=100, opponents=("Random", "Cautious"), base_seed=999)
+print(result["summary"])
 ```
 
 ## Odtwarzalne symulacje
@@ -152,6 +218,9 @@ Po eksporcie można uruchomić:
 ```bash
 python eda/summarize_export.py data/simulations.json
 ```
+
+Raport `data/rl_report.json` zawiera natomiast historię treningu oraz wyniki baseline’u
+i wytrenowanej polityki; nadaje się do wykresów nagrody i porównań ewaluacyjnych.
 
 Starszy `eda/game_analysis.ipynb` odwołuje się do historycznych plików JSON, których
 nie generuje obecny runner. Nowe analizy powinny używać eksportu opisanego powyżej;
