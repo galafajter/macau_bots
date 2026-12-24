@@ -13,6 +13,7 @@ from core.player import (
     DualThresholdPlayer,
     GeneticPlayer,
     MCTSPlayer,
+    MonteCarloRLPlayer,
     RandomPlayer,
     ThresholdPlayer,
 )
@@ -31,6 +32,7 @@ STRATEGY_REGISTRY: dict[str, type] = {
     "Bayesian": BayesianPlayer,
     "Genetic": GeneticPlayer,
     "MCTS": MCTSPlayer,
+    "RL": MonteCarloRLPlayer,
 }
 
 
@@ -53,7 +55,16 @@ class PlayerSpec:
             raise ValueError(f"Unknown strategy: {self.strategy}")
         if not isinstance(self.params, Mapping):
             raise TypeError("params must be a mapping")
-        object.__setattr__(self, "params", dict(self.params))
+        params = dict(self.params)
+        if self.strategy == "RL" and params.get("policy_path") is not None:
+            from core.rl import TabularMonteCarloPolicy
+
+            policy = TabularMonteCarloPolicy.load(params["policy_path"])
+            fingerprint = policy.fingerprint()
+            if params.get("policy_sha256") not in (None, fingerprint):
+                raise ValueError("policy_sha256 does not match the policy file")
+            params["policy_sha256"] = fingerprint
+        object.__setattr__(self, "params", params)
         canonical_json(self.params)
 
     def to_dict(self) -> dict:
