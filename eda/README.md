@@ -11,6 +11,11 @@ python eda/summarize_export.py data/simulations.json
 liczbę jej wystąpień w partiach. Przy różnych konfiguracjach warto porównywać również
 `config_id`, liczbę graczy i parametry, a nie tylko zagregowany wynik.
 
+Dla RL używaj `data/rl_report.json`: pole `history` zawiera przebieg treningu, a
+`baseline_evaluation` i `evaluation` porównują pustą oraz wytrenowaną politykę na tych
+samych seedach. Nie interpretuj małej różnicy win rate bez sprawdzenia liczby gier
+i wariancji wyników.
+
 `game_analysis.ipynb` jest notebookiem historycznym. Odwołuje się do plików
 `simulation_results/1cdd591f_macau_simulation.json` i
 `simulation_results/1cdd591f_macau_simulation_results.json`, które nie są produkowane

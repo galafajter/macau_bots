@@ -350,14 +350,192 @@ class MCTSPlayer(Player):
 
 
 class RLPlayer(Player):
-    def __init__(self, name: str, rng=None):
+    def __init__(
+        self,
+        name: str,
+        rng=None,
+        policy=None,
+        training: bool = False,
+        epsilon: float | None = None,
+        alpha: float = 0.1,
+        gamma: float = 1.0,
+        policy_path=None,
+        policy_sha256: str | None = None,
+    ):
         super().__init__(name, rng=rng)
         self._pending_action: int = 0
+        self._external_mode = policy is None and policy_path is None and not training
+        self.training = bool(training)
+        self.policy = None
+        self.trajectory: list[tuple[str, str]] = []
+        self._player_index: int | None = None
+        self._policy_path = str(policy_path) if policy_path is not None else None
+        self._policy_hash: str | None = None
+
+        if not self._external_mode:
+            from core.rl import TabularMonteCarloPolicy
+
+            if policy is not None and policy_path is not None:
+                raise ValueError("Pass either policy or policy_path, not both")
+            if policy_path is not None:
+                policy = TabularMonteCarloPolicy.load(policy_path)
+            if policy is None:
+                policy = TabularMonteCarloPolicy(alpha=alpha, gamma=gamma)
+            if not isinstance(policy, TabularMonteCarloPolicy):
+                raise TypeError("policy must be a TabularMonteCarloPolicy")
+            self.policy = policy
+            self._policy_hash = policy.fingerprint()
+            if policy_sha256 is not None and self._policy_hash != policy_sha256:
+                raise ValueError("Policy fingerprint does not match policy_sha256")
+
+        self.epsilon = (0.1 if self.training else 0.0) if epsilon is None else float(epsilon)
+        if not 0.0 <= self.epsilon <= 1.0:
+            raise ValueError("epsilon must be in [0, 1]")
+        self.params = self._policy_params()
+
+    def _policy_params(self) -> dict:
+        if self._external_mode:
+            return {}
+        if self.policy is None:
+            raise RuntimeError("Policy mode requires a policy")
+        from core.rl import ACTION_SPACE_VERSION, OBSERVATION_VERSION
+
+        params = {
+            "algorithm": "tabular-monte-carlo",
+            "observation": OBSERVATION_VERSION,
+            "action_space": ACTION_SPACE_VERSION,
+            "demand_policy": "heuristic",
+            "alpha": self.policy.alpha,
+            "gamma": self.policy.gamma,
+            "q_states": self.policy.state_count,
+            "q_actions": self.policy.action_count,
+        }
+        if self._policy_path is not None:
+            params["policy_path"] = self._policy_path
+        if self._policy_hash is not None:
+            params["policy_sha256"] = self._policy_hash
+        return params
+
+    def get_params(self):
+        if self._external_mode:
+            return self.params
+        params = self._policy_params()
+        params.update({"training": self.training, "epsilon": self.epsilon})
+        return params
 
     def set_action(self, action: int):
         self._pending_action = action
+        self._external_mode = True
+        self.training = False
+        self.trajectory.clear()
+        self.params = {}
+
+    def start_episode(self):
+        self.trajectory.clear()
+        self._player_index = None
 
     def make_move(self) -> Optional[Card]:
+        if not self._external_mode:
+            return self._play_random()
         if not self.playable_hand or self._pending_action >= len(self.playable_hand):
             return None
         return self.play_card(self.playable_hand[self._pending_action])
+
+    def make_move_with_state(self, state) -> Optional[Card]:
+        if self._external_mode:
+            return self.make_move()
+        if not self.playable_hand:
+            return None
+
+        if self.policy is None:
+            raise RuntimeError("Policy mode requires a policy")
+        from core.rl import learning_action_key, observation_key
+
+        player_index = self._state_index(state)
+        self._player_index = player_index
+        state_key = observation_key(state, player_index, self.playable_hand)
+        options = [(learning_action_key(card, state), card) for card in self.playable_hand]
+        selected_key = self.policy.select_action(
+            state_key,
+            [key for key, _ in options],
+            self.rng,
+            epsilon=self.epsilon if self.training else 0.0,
+        )
+        candidates = [card for key, card in options if key == selected_key]
+        selected_card = self._choice(candidates)
+        if selected_card is None:
+            raise RuntimeError("Selected action has no legal card")
+        played = self.play_card(selected_card)
+        if played is not None and self.training:
+            self.trajectory.append((state_key, selected_key))
+        return played
+
+    def finish_episode(self, winner_pos: int | None, player_index: int | None = None) -> dict:
+        if player_index is None:
+            player_index = self._player_index
+        if player_index is None:
+            raise ValueError("player_index is required when the player made no decision")
+        from core.rl import episode_reward
+
+        reward = episode_reward(winner_pos, player_index)
+        if self.training and self.policy is not None:
+            result = self.policy.update_episode(self.trajectory, reward)
+            self._policy_hash = self.policy.fingerprint()
+        else:
+            result = {
+                "updates": 0,
+                "q_states": self.policy.state_count if self.policy is not None else 0,
+                "q_actions": self.policy.action_count if self.policy is not None else 0,
+            }
+        self.trajectory.clear()
+        self._player_index = None
+        return {"reward": reward, **result}
+
+    def make_value_demand(self) -> Value:
+        if self._external_mode:
+            return super().make_value_demand()
+        values = [Value.FIVE, Value.SIX, Value.SEVEN, Value.EIGHT, Value.NINE, Value.TEN]
+        frequency = Counter(card.value for card in self.hand if card.value in values)
+        if not frequency:
+            return super().make_value_demand()
+        highest_frequency = max(frequency.values())
+        return self._choice([value for value in values if frequency[value] == highest_frequency])
+
+    def make_suit_demand(self) -> Suit:
+        if self._external_mode:
+            return super().make_suit_demand()
+        frequency = Counter(card.suit for card in self.hand)
+        if not frequency:
+            return super().make_suit_demand()
+        highest_frequency = max(frequency.values())
+        return self._choice([suit for suit in Suit if frequency[suit] == highest_frequency])
+
+
+class MonteCarloRLPlayer(RLPlayer):
+    def __init__(
+        self,
+        name: str,
+        rng=None,
+        policy=None,
+        training: bool = False,
+        epsilon: float | None = None,
+        alpha: float = 0.1,
+        gamma: float = 1.0,
+        policy_path=None,
+        policy_sha256: str | None = None,
+    ):
+        if policy is None and policy_path is None:
+            from core.rl import TabularMonteCarloPolicy
+
+            policy = TabularMonteCarloPolicy(alpha=alpha, gamma=gamma)
+        super().__init__(
+            name,
+            rng=rng,
+            policy=policy,
+            training=training,
+            epsilon=epsilon,
+            alpha=alpha,
+            gamma=gamma,
+            policy_path=policy_path,
+            policy_sha256=policy_sha256,
+        )
